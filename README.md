@@ -53,6 +53,33 @@ docker compose up -d
 
 See [Docker](#docker) section below for details.
 
+## Security
+
+romm-mcp provides two layers of protection to prevent unintended modifications to your library.
+
+### MCP Tool Annotations
+
+Every tool includes [MCP annotations](https://modelcontextprotocol.io/specification/2025-03-26/server/tools#annotations) that inform the host client whether an operation is read-only or destructive:
+
+- **`readOnlyHint: true`** — browsing, searching, and listing (no side effects)
+- **`destructiveHint: true`** — tools that can delete data (collections, notes)
+- **`idempotentHint: true`** — update/create operations (safe to retry)
+
+MCP-compliant hosts (Claude Desktop, QwenPaw, etc.) use these hints to automatically prompt the user before executing destructive or write operations.
+
+### Confirm Deletes
+
+Tools that delete data require an explicit `confirm_delete: true` parameter. Without it, the tool returns a warning instead of executing — this acts as an application-level safeguard regardless of the host's behavior.
+
+### Read-Only Sandbox Mode
+
+Set `ROMM_READ_ONLY=1` to completely disable all write operations at the server level. Every mutating tool (create, update, delete, scan) will return an error and refuse to execute.
+
+This is useful when:
+- Exposing the MCP server to untrusted clients or agents
+- Running in a "browse-only" context where the AI should only read your library
+- Testing or debugging without risk of accidental mutations
+
 ## Configuration
 
 ### Environment Variables
@@ -64,7 +91,8 @@ See [Docker](#docker) section below for details.
 | `MCP_TRANSPORT` | No | `stdio` (default) or `http` for Streamable HTTP mode |
 | `MCP_PORT` | No | HTTP server port (default `3000`, HTTP mode only) |
 | `MCP_HOST` | No | HTTP bind address (default `0.0.0.0`, HTTP mode only) |
-| `ROMM_DEBUG` | No | Sets to 1 for debug logs |
+| `ROMM_DEBUG` | No | Sets to `1` for debug logs |
+| `ROMM_READ_ONLY` | No | Sets to `1` to block all write operations (sandbox mode) |
 
 ### Getting Your API Key
 
