@@ -20,6 +20,7 @@ import { RomMClient } from "./client.js";
 
 export function createServer(): McpServer {
   const DEBUG = process.env.ROMM_DEBUG === "1" || process.env.ROMM_DEBUG === "true";
+  const READ_ONLY = process.env.ROMM_READ_ONLY === "1" || process.env.ROMM_READ_ONLY === "true";
   const client = new RomMClient();
 
   const server = new McpServer({
@@ -29,11 +30,25 @@ export function createServer(): McpServer {
 
   if (DEBUG) {
     console.error("[romm-server] MCP server created, registering tools...");
+    console.error(`[romm-server] READ_ONLY mode: ${READ_ONLY}`);
+  }
+
+  /**
+   * Guard helper — blocks write operations when ROMM_READ_ONLY is enabled.
+   * Call at the top of any tool handler that mutates state.
+   */
+  function requireWrite(): void {
+    if (READ_ONLY) {
+      throw new Error(
+        "romm-mcp is running in READ_ONLY mode (ROMM_READ_ONLY=1). " +
+        "Write operations are disabled. Remove the environment variable to enable mutations."
+      );
+    }
   }
 
   // ─── romm_stats ──────────────────────────────────────────
 
-  server.tool("romm_stats", "Get RomM library statistics — total platforms, ROMs, saves, states, screenshots, and total file size.", {}, async () => {
+  server.tool("romm_stats", "Get RomM library statistics — total platforms, ROMs, saves, states, screenshots, and total file size.", {}, { readOnlyHint: true }, async () => {
     if (DEBUG) console.error("[romm-server] Tool called: romm_stats");
     const stats = await client.stats();
     if (DEBUG) console.error("[romm-server] romm_stats result received");
@@ -59,7 +74,7 @@ export function createServer(): McpServer {
 
   server.tool("romm_list_platforms", "List all platforms in the RomM library with ROM counts, categories, and metadata.", {
     with_roms_only: z.boolean().optional().default(false).describe("Only show platforms that have ROMs"),
-  }, async ({ with_roms_only }) => {
+  }, { readOnlyHint: true }, async ({ with_roms_only }) => {
     const platforms = await client.listPlatforms();
     let filtered = platforms;
     if (with_roms_only) {
@@ -100,7 +115,7 @@ export function createServer(): McpServer {
     genres: z.array(z.string()).optional().describe("Filter by genres"),
     companies: z.array(z.string()).optional().describe("Filter by companies"),
     regions: z.array(z.string()).optional().describe("Filter by regions"),
-  }, async (params) => {
+  }, { readOnlyHint: true }, async (params) => {
     const p: any = { ...params, limit: Math.min(params.limit || 25, 100) };
     if (params.platform_id) { p.platform_ids = [params.platform_id]; delete p.platform_id; }
     const result = await client.browseRoms(p);
@@ -134,7 +149,7 @@ export function createServer(): McpServer {
 
   server.tool("romm_get_rom", "Get full details for a specific ROM by ID — metadata, genres, companies, file info, notes.", {
     id: z.number().describe("ROM ID"),
-  }, async ({ id }) => {
+  }, { readOnlyHint: true }, async ({ id }) => {
     const rom = await client.getRom(id);
 
     const meta = rom.metadatum || {};
@@ -175,7 +190,7 @@ export function createServer(): McpServer {
   server.tool("romm_search_roms", "Search ROMs by name. Returns matching ROMs with basic info. Use this to find specific games.", {
     query: z.string().describe("Search term (game name)"),
     limit: z.number().optional().default(10).describe("Max results (default 10)"),
-  }, async ({ query, limit }) => {
+  }, { readOnlyHint: true }, async ({ query, limit }) => {
     const result = await client.browseRoms({
       search_term: query,
       limit: Math.min(limit, 50),
@@ -205,6 +220,9 @@ export function createServer(): McpServer {
   });
 
   // ─── romm_manage_collections ─────────────────────────────
+  //  Mixed tool: list/get are readOnly, create/update are writes, delete is destructive.
+  //  Host-level approval relies on destructiveHint; confirm_delete provides an additional
+  //  application-level guard for irreversible operations.
 
   server.tool("romm_manage_collections", "Manage RomM collections. Actions: list, get, create, update, delete. Also supports smart and virtual collections.", {
     action: z.enum(["list", "get", "create", "update", "delete", "list_smart", "list_virtual"]).describe("Action to perform"),
@@ -216,7 +234,7 @@ export function createServer(): McpServer {
     is_favorite: z.boolean().optional().describe("Mark as favorite"),
     type: z.string().optional().describe("Virtual collection type filter"),
     confirm_delete: z.boolean().optional().describe("Must be true for delete action"),
-  }, async (params) => {
+  }, { readOnlyHint: false, destructiveHint: true, idempotentHint: true }, async (params) => {
     const { action } = params;
 
     if (action === "list") {
@@ -259,6 +277,7 @@ export function createServer(): McpServer {
     }
 
     if (action === "create") {
+      requireWrite();
       if (!params.name) throw new Error("name required for create action");
       const col = await client.createCollection({
         name: params.name,
@@ -270,6 +289,7 @@ export function createServer(): McpServer {
     }
 
     if (action === "update") {
+      requireWrite();
       if (!params.id) throw new Error("id required for update action");
       const updateData: Record<string, any> = {};
       if (params.name !== undefined) updateData.name = params.name;
@@ -282,6 +302,7 @@ export function createServer(): McpServer {
     }
 
     if (action === "delete") {
+      requireWrite();
       if (!params.id) throw new Error("id required for delete action");
       if (!params.confirm_delete) {
         return { content: [{ type: "text", text: `⚠️ To delete collection ${params.id}, set confirm_delete=true. This cannot be undone.` }] };
@@ -299,7 +320,7 @@ export function createServer(): McpServer {
     id: z.number().describe("Collection ID"),
     limit: z.number().optional().default(50).describe("Max ROMs to return"),
     offset: z.number().optional().default(0).describe("Offset for pagination"),
-  }, async ({ id, limit, offset }) => {
+  }, { readOnlyHint: true }, async ({ id, limit, offset }) => {
     const result = await client.browseRoms({ collection_id: id, limit, offset });
     const items = result.items || result.data || result;
     const roms = Array.isArray(items) ? items : [];
@@ -326,7 +347,7 @@ export function createServer(): McpServer {
 
   server.tool("romm_list_firmware", "List firmware files available in RomM, optionally filtered by platform.", {
     platform_id: z.number().optional().describe("Filter by platform ID"),
-  }, async ({ platform_id }) => {
+  }, { readOnlyHint: true }, async ({ platform_id }) => {
     const firmware = await client.listFirmware(platform_id);
 
     if (!Array.isArray(firmware) || firmware.length === 0) {
@@ -349,7 +370,7 @@ export function createServer(): McpServer {
 
   server.tool("romm_download_rom", "Get the download URL for a ROM file.", {
     id: z.number().describe("ROM ID"),
-  }, async ({ id }) => {
+  }, { readOnlyHint: true }, async ({ id }) => {
     const rom = await client.getRom(id);
     const fileName = rom.fs_name || rom.name;
     const url = client.downloadRomUrl(id, fileName);
@@ -376,7 +397,8 @@ export function createServer(): McpServer {
     name: z.string().optional().describe("New display name"),
     note_raw_markdown: z.string().optional().describe("Markdown note for the ROM"),
     is_favorite: z.boolean().optional().describe("Set favorite status"),
-  }, async (params) => {
+  }, { readOnlyHint: false, idempotentHint: true }, async (params) => {
+    requireWrite();
     const { id, ...data } = params;
     const cleanData: Record<string, any> = {};
     for (const [k, v] of Object.entries(data)) {
@@ -400,7 +422,8 @@ export function createServer(): McpServer {
     note_id: z.number().optional().describe("Note ID (for update/delete)"),
     title: z.string().optional().describe("Note title"),
     content: z.string().optional().describe("Note content (markdown)"),
-  }, async ({ action, rom_id, note_id, title, content }) => {
+    confirm_delete: z.boolean().optional().describe("Must be true for delete action"),
+  }, { readOnlyHint: false, destructiveHint: true, idempotentHint: true }, async ({ action, rom_id, note_id, title, content, confirm_delete }) => {
     if (action === "list") {
       const notes = await client.listNotes(rom_id);
       if (!Array.isArray(notes) || notes.length === 0) {
@@ -411,11 +434,13 @@ export function createServer(): McpServer {
     }
 
     if (action === "add") {
+      requireWrite();
       await client.addNote(rom_id, { title: title || "Note", content: content || "" });
       return { content: [{ type: "text", text: `✅ Added note to ROM ${rom_id}.` }] };
     }
 
     if (action === "update") {
+      requireWrite();
       if (!note_id) throw new Error("note_id required for update");
       const updateData: Record<string, any> = {};
       if (title !== undefined) updateData.title = title;
@@ -425,7 +450,11 @@ export function createServer(): McpServer {
     }
 
     if (action === "delete") {
+      requireWrite();
       if (!note_id) throw new Error("note_id required for delete");
+      if (!confirm_delete) {
+        return { content: [{ type: "text", text: `⚠️ To delete note ${note_id} from ROM ${rom_id}, set confirm_delete=true. This cannot be undone.` }] };
+      }
       await client.deleteNote(rom_id, note_id);
       return { content: [{ type: "text", text: `🗑️ Deleted note ${note_id} from ROM ${rom_id}.` }] };
     }
@@ -437,7 +466,7 @@ export function createServer(): McpServer {
 
   server.tool("romm_manage_saves", "List save files, optionally filtered by ROM.", {
     rom_id: z.number().optional().describe("Filter by ROM ID"),
-  }, async ({ rom_id }) => {
+  }, { readOnlyHint: true }, async ({ rom_id }) => {
     const saves = await client.listSaves(rom_id);
 
     if (!Array.isArray(saves) || saves.length === 0) {
@@ -460,7 +489,7 @@ export function createServer(): McpServer {
 
   server.tool("romm_manage_states", "List save state files, optionally filtered by ROM.", {
     rom_id: z.number().optional().describe("Filter by ROM ID"),
-  }, async ({ rom_id }) => {
+  }, { readOnlyHint: true }, async ({ rom_id }) => {
     const states = await client.listStates(rom_id);
 
     if (!Array.isArray(states) || states.length === 0) {
@@ -480,10 +509,12 @@ export function createServer(): McpServer {
   });
 
   // ─── romm_system ─────────────────────────────────────────
+  //  Mixed tool: heartbeat/config are read-only; scan/metadata_scan trigger heavy
+  //  background operations, so the tool is not marked as readOnly.
 
   server.tool("romm_system", "System operations: heartbeat check, get config, trigger library scan, or update metadata.", {
     action: z.enum(["heartbeat", "config", "scan", "metadata_scan"]).describe("Action: heartbeat (health check), config (get config), scan (trigger library scan), metadata_scan (update metadata)"),
-  }, async ({ action }) => {
+  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }, async ({ action }) => {
     if (action === "heartbeat") {
       const hb = await client.heartbeat();
       const version = hb.SYSTEM?.VERSION || "unknown";
@@ -516,11 +547,13 @@ export function createServer(): McpServer {
     }
 
     if (action === "scan") {
+      requireWrite();
       const result = await client.runScan();
       return { content: [{ type: "text", text: `🔍 Library scan triggered. Result: ${JSON.stringify(result)}` }] };
     }
 
     if (action === "metadata_scan") {
+      requireWrite();
       const result = await client.runMetadataScan();
       return { content: [{ type: "text", text: `📝 Metadata scan triggered. Result: ${JSON.stringify(result)}` }] };
     }
@@ -532,7 +565,7 @@ export function createServer(): McpServer {
 
   server.tool("romm_screenshots", "List screenshots, optionally filtered by ROM.", {
     rom_id: z.number().optional().describe("Filter by ROM ID"),
-  }, async ({ rom_id }) => {
+  }, { readOnlyHint: true }, async ({ rom_id }) => {
     const screenshots = await client.listScreenshots(rom_id);
 
     if (!Array.isArray(screenshots) || screenshots.length === 0) {
