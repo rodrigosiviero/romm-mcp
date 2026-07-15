@@ -384,7 +384,7 @@ export function createServer(): McpServer {
           `Size: ${rom.fs_size_bytes ? `${(rom.fs_size_bytes / (1024 ** 2)).toFixed(1)} MB` : "N/A"}`,
           `URL: ${url}`,
           "",
-          `Note: Requires authentication. Add header: Authorization: Bearer <API_KEY>`,
+          `Note: Requires authentication. Add header: Authorization: Bearer ***`
         ].join("\n"),
       }],
     };
@@ -508,59 +508,6 @@ export function createServer(): McpServer {
     };
   });
 
-  // ─── romm_system ─────────────────────────────────────────
-  //  Mixed tool: heartbeat/config are read-only; scan/metadata_scan trigger heavy
-  //  background operations, so the tool is not marked as readOnly.
-
-  server.tool("romm_system", "System operations: heartbeat check, get config, trigger library scan, or update metadata.", {
-    action: z.enum(["heartbeat", "config", "scan", "metadata_scan"]).describe("Action: heartbeat (health check), config (get config), scan (trigger library scan), metadata_scan (update metadata)"),
-  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }, async ({ action }) => {
-    if (action === "heartbeat") {
-      const hb = await client.heartbeat();
-      const version = hb.SYSTEM?.VERSION || "unknown";
-      const platforms = hb.FILESYSTEM?.FS_PLATFORMS || [];
-      return {
-        content: [{
-          type: "text",
-          text: [
-            `💚 **RomM Heartbeat**`,
-            `Version: ${version}`,
-            `Setup Wizard: ${hb.SYSTEM?.SHOW_SETUP_WIZARD ? "Active" : "Complete"}`,
-            `Platform directories: ${platforms.length} (${platforms.slice(0, 10).join(", ")}${platforms.length > 10 ? "..." : ""})`,
-            `IGDB: ${hb.METADATA_SOURCES?.IGDB_API_ENABLED ? "✅" : "❌"}`,
-            `ScreenScraper: ${hb.METADATA_SOURCES?.SS_API_ENABLED ? "✅" : "❌"}`,
-            `EmulatorJS: ${hb.EMULATION?.DISABLE_EMULATOR_JS ? "❌" : "✅"}`,
-            `RuffleRS: ${hb.EMULATION?.DISABLE_RUFFLE_RS ? "❌" : "✅"}`,
-          ].join("\n"),
-        }],
-      };
-    }
-
-    if (action === "config") {
-      const config = await client.getConfig();
-      return {
-        content: [{
-          type: "text",
-          text: `⚙️ **RomM Config**\n\`\`\`json\n${JSON.stringify(config, null, 2)}\n\`\`\``,
-        }],
-      };
-    }
-
-    if (action === "scan") {
-      requireWrite();
-      const result = await client.runScan();
-      return { content: [{ type: "text", text: `🔍 Library scan triggered. Result: ${JSON.stringify(result)}` }] };
-    }
-
-    if (action === "metadata_scan") {
-      requireWrite();
-      const result = await client.runMetadataScan();
-      return { content: [{ type: "text", text: `📝 Metadata scan triggered. Result: ${JSON.stringify(result)}` }] };
-    }
-
-    throw new Error(`Unknown action: ${action}`);
-  });
-
   // ─── romm_screenshots ────────────────────────────────────
 
   server.tool("romm_screenshots", "List screenshots, optionally filtered by ROM.", {
@@ -579,9 +526,104 @@ export function createServer(): McpServer {
     return {
       content: [{
         type: "text",
-        text: [`📸 **Screenshots** (${screenshots.length})`, "", ...lines].join("\n"),
+        text: `📸 Screenshots (${screenshots.length}):\n\n${lines.join("\n")}`,
       }],
     };
+  });
+
+  // ─── romm_activity (NEW in RomM 5.0) ───────────────────────
+
+  server.tool("romm_activity", "Get recent activity feed — ROM plays, saves, screenshots, notes. Optionally filter by ROM ID.", {
+    rom_id: z.number().optional().describe("Filter by ROM ID"),
+    limit: z.number().optional().default(50).describe("Max items (default 50)"),
+    offset: z.number().optional().default(0).describe("Offset for pagination"),
+  }, { readOnlyHint: true }, async ({ rom_id, limit, offset }) => {
+    const activity = await client.getActivity(rom_id, limit, offset);
+
+    if (!Array.isArray(activity) || activity.length === 0) {
+      return { content: [{ type: "text", text: rom_id ? `No activity for ROM #${rom_id}.` : "No recent activity." }] };
+    }
+
+    const lines = activity.map((a: any) => {
+      const ts = a.timestamp || a.created_at || "?";
+      const user = a.username || a.user || "?";
+      const action = a.action || a.activity_type || "unknown";
+      const rom = a.rom_name || a.rom?.name || `ROM #${a.rom_id}`;
+      return `[${ts}] ${user}: ${action} — ${rom}`;
+    });
+
+    return {
+      content: [{
+        type: "text",
+        text: `📋 Recent Activity (${activity.length}):\n\n${lines.join("\n")}`,
+      }],
+    };
+  });
+
+  // ─── romm_system ─────────────────────────────────────────
+
+  //  Mixed tool: heartbeat/config are read-only; scan/metadata_scan trigger heavy
+  //  background operations, so the tool is not marked as readOnly.
+
+  server.tool("romm_system", "System operations: heartbeat check, get config, trigger library scan, or update metadata.", {
+    action: z.enum(["heartbeat", "config", "scan", "metadata_scan"]).describe("Action: heartbeat (health check), config (get config), scan (trigger library scan), metadata_scan (update metadata)"),
+  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }, async ({ action }) => {
+    if (action === "heartbeat") {
+      const hb = await client.heartbeat();
+      const version = hb.SYSTEM?.VERSION || "unknown";
+      const showWizard = hb.SYSTEM?.SHOW_SETUP_WIZARD ? "YES" : "no";
+      return {
+        content: [{
+          type: "text",
+          text: [
+            `💓 **RomM Heartbeat**`,
+            `Version: ${version}`,
+            `Setup Wizard: ${showWizard}`,
+          ].join("\n"),
+        }],
+      };
+    }
+
+    if (action === "config") {
+      const config = await client.getConfig();
+      const keys = Object.keys(config).slice(0, 20).join(", ");
+      return {
+        content: [{
+          type: "text",
+          text: [
+            `⚙️ **RomM Config**`,
+            `File mounted: ${config.CONFIG_FILE_MOUNTED}`,
+            `File writable: ${config.CONFIG_FILE_WRITABLE}`,
+            `Parse error: ${config.CONFIG_FILE_PARSE_ERROR || "none"}`,
+            "",
+            `Config keys (${Object.keys(config).length} total):`,
+            `${keys}...`,
+          ].join("\n"),
+        }],
+      };
+    }
+
+    if (action === "scan") {
+      requireWrite();
+      try {
+        const result = await client.runScan();
+        return { content: [{ type: "text", text: `🔍 Library scan triggered. Result: ${JSON.stringify(result)}` }] };
+      } catch (e: any) {
+        return { content: [{ type: "text", text: `⚠️ ${e.message}\n\nUse the RomM web UI (Settings → Tasks) to trigger library scans.` }] };
+      }
+    }
+
+    if (action === "metadata_scan") {
+      requireWrite();
+      try {
+        const result = await client.runMetadataScan();
+        return { content: [{ type: "text", text: `📝 Metadata scan triggered. Result: ${JSON.stringify(result)}` }] };
+      } catch (e: any) {
+        return { content: [{ type: "text", text: `⚠️ ${e.message}\n\nUse the RomM web UI (Settings → Tasks) to trigger metadata updates.` }] };
+      }
+    }
+
+    throw new Error(`Unknown action: ${action}`);
   });
 
   return server;

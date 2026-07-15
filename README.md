@@ -25,7 +25,7 @@ Give your AI assistant full access to browse, search, and manage your retro game
 ## Requirements
 
 - Node.js >= 20.0.0
-- A running [RomM](https://romm.app/) instance (v4.x+)
+- A running [RomM](https://romm.app/) instance (v5.0+)
 - A RomM API key (`rmm_*` token)
 
 ## Installation
@@ -313,10 +313,20 @@ In HTTP mode, the server uses [Hono](https://hono.dev/) with the stateless `WebS
 
 ## Compatibility
 
-- RomM v4.x+ (tested with v4.8.1)
+- RomM v5.0+ (tested with v5.0.0-beta.1)
 - Node.js >= 20 (uses native `fetch`)
 - Any MCP-compatible client (Claude Desktop, CoPaw, Cursor, Windsurf, etc.)
 - MCP Streamable HTTP spec (`2025-03-26`)
+
+### RomM 5.0 Changes
+
+**Breaking Change**: RomM 5.0 removed the `POST /api/tasks/run` API endpoint. Library scans and metadata updates are now managed through RQ workers and cannot be triggered via API.
+
+The following tools now return guidance messages:
+- `romm_system` → `scan` action: Returns a message to use the RomM web UI (Settings → Tasks)
+- `romm_system` → `metadata_scan` action: Returns a message to use the RomM web UI (Settings → Tasks)
+
+All other tools continue to work as before.
 
 ## License
 
