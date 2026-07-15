@@ -230,9 +230,9 @@ export class RomMClient {
     return this.request<any[]>("/api/collections/smart");
   }
 
-  async listVirtualCollections(type?: string, limit?: number) {
+  async listVirtualCollections(type: string = "recent", limit?: number) {
     const qs = new URLSearchParams();
-    if (type) qs.set("type", type);
+    qs.set("type", type);
     if (limit) qs.set("limit", String(limit));
     const q = qs.toString();
     return this.request<any[]>(`/api/collections/virtual${q ? `?${q}` : ""}`);
@@ -302,6 +302,16 @@ export class RomMClient {
     return this.request<any>(`/api/roms/${romId}/notes/${noteId}`, { method: "DELETE" });
   }
 
+  // ─── Activity (NEW in RomM 5.0) ────────────────────────────
+
+  async getActivity(romId?: number, limit: number = 50, offset: number = 0) {
+    const qs = new URLSearchParams();
+    if (romId) qs.set("rom_id", String(romId));
+    qs.set("limit", String(limit));
+    qs.set("offset", String(offset));
+    return this.request<any>(`/api/activity${qs.toString() ? `?${qs}` : ""}`);
+  }
+
   // ─── Upload ───────────────────────────────────────────────
 
   async uploadRom(platformId: number, fileName: string, fileData: Buffer) {
@@ -309,19 +319,16 @@ export class RomMClient {
   }
 
   // ─── Tasks ────────────────────────────────────────────────
+  // NOTE: RomM 5.0 removed the POST /api/tasks/run endpoint.
+  // Scans are now managed through RQ workers and require background job management.
+  // Use the RomM web UI for scans and metadata updates.
 
   async runScan() {
-    return this.request<any>("/api/tasks/run", {
-      method: "POST",
-      body: JSON.stringify({ command: "scan" }),
-    });
+    throw new Error("Scan endpoint removed in RomM 5.0. Use the RomM web UI to trigger library scans.");
   }
 
   async runMetadataScan() {
-    return this.request<any>("/api/tasks/run", {
-      method: "POST",
-      body: JSON.stringify({ command: "metadata" }),
-    });
+    throw new Error("Metadata scan endpoint removed in RomM 5.0. Use the RomM web UI to trigger metadata updates.");
   }
 
   // ─── Devices ──────────────────────────────────────────────
