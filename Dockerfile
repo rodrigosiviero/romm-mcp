@@ -1,15 +1,19 @@
 # ── Build ─────────────────────────────────────────────────────
-FROM node:22-alpine AS builder
+ARG NODE_IMAGE=node:22.24.0-alpine3.25@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498
+FROM ${NODE_IMAGE} AS builder
 
 WORKDIR /app
-COPY package.json package-lock.json* ./
-RUN npm install --include=dev
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev --ignore-scripts
 COPY tsconfig.json ./
 COPY src/ ./src/
-RUN npm run build && npm prune --omit=dev
+RUN npm run build && npm prune --omit=dev --ignore-scripts
 
 # ── Runtime ──────────────────────────────────────────────────
-FROM node:22-alpine
+# Copy only the Node executable; npm and Yarn are build-time tools.
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+RUN apk add --no-cache libstdc++
+COPY --from=builder /usr/local/bin/node /usr/local/bin/node
 
 WORKDIR /app
 COPY --from=builder /app/dist ./dist
