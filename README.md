@@ -18,14 +18,16 @@ Give your AI assistant full access to browse, search, and manage your retro game
 - **Firmware** — list available firmware files per platform
 - **Save management** — browse save files and save states
 - **Notes** — CRUD notes attached to any ROM
-- **System** — heartbeat check, config, trigger library scans
+- **System** — heartbeat, config, confirmed library/metadata scans and task status
+- **Activity** — see who's playing now or list recorded play sessions
+- **Recommendations** — discover suggested and similar games already in your library
 - **Screenshots** — browse screenshots per ROM
-- **Download URLs** — generate authenticated download links
+- **Download URLs** — return links that can be used by an authenticated client
 
 ## Requirements
 
 - Node.js >= 20.0.0
-- A running [RomM](https://romm.app/) instance (v5.0+)
+- A running [RomM](https://romm.app/) instance (5.5.2 tested; REST scan requires 5.4+)
 - A RomM API key (`rmm_*` token)
 
 ## Installation
@@ -233,11 +235,14 @@ services:
 | `romm_get_collection_roms` | List all ROMs in a specific collection |
 | `romm_list_firmware` | List firmware files available per platform |
 | `romm_download_rom` | Generate an authenticated download URL for a ROM |
-| `romm_update_rom` | Update ROM metadata — display name, notes, favorite status |
+| `romm_update_rom` | Rename a ROM, add a private note, or add/remove the ROM from your favorites |
+| `romm_activity` | Current play sessions, optionally filtered by ROM |
+| `romm_play_history` | Recorded play sessions, with ROM/device filters and pagination |
+| `romm_recommendations` | Library recommendations, or similar games when `rom_id` is provided |
 | `romm_rom_notes` | Manage notes attached to a ROM (list, add, update, delete) |
 | `romm_manage_saves` | List save files, optionally filtered by ROM |
 | `romm_manage_states` | List save state files, optionally filtered by ROM |
-| `romm_system` | System operations — heartbeat, config, trigger library scan, metadata update |
+| `romm_system` | Heartbeat, config, confirmed scan/metadata scan, and `scan_status` by task ID |
 | `romm_screenshots` | List screenshots, optionally filtered by ROM |
 
 ## Example Interactions
@@ -288,8 +293,8 @@ You: Tell me about Super Mario RPG
 # Install dependencies
 npm install
 
-# Build
-npm run build
+# Build and test against an isolated RomM API stub
+npm test
 
 # Run with stdio (default)
 ROMM_BASE_URL=http://localhost:5500 ROMM_API_KEY=rmm_xxx node dist/index.js
@@ -313,20 +318,18 @@ In HTTP mode, the server uses [Hono](https://hono.dev/) with the stateless `WebS
 
 ## Compatibility
 
-- RomM v5.0+ (tested with v5.0.0-beta.1)
+- RomM 5.5.2; older instances may not implement all tools
 - Node.js >= 20 (uses native `fetch`)
 - Any MCP-compatible client (Claude Desktop, CoPaw, Cursor, Windsurf, etc.)
 - MCP Streamable HTTP spec (`2025-03-26`)
 
-### RomM 5.0 Changes
+### RomM 5.5 API behavior
 
-**Breaking Change**: RomM 5.0 removed the `POST /api/tasks/run` API endpoint. Library scans and metadata updates are now managed through RQ workers and cannot be triggered via API.
-
-The following tools now return guidance messages:
-- `romm_system` → `scan` action: Returns a message to use the RomM web UI (Settings → Tasks)
-- `romm_system` → `metadata_scan` action: Returns a message to use the RomM web UI (Settings → Tasks)
-
-All other tools continue to work as before.
+- **Activity:** `romm_activity` shows active sessions only. Use `romm_play_history` for recorded sessions (`roms.user.read`; across devices requires the permissions RomM checks for that token).
+- **Scans:** `romm_system` queues a quick scan (`scan`) or refreshes metadata (`metadata_scan`) only with `confirm_scan: true` and the `tasks.run` scope. These actions respect `ROMM_READ_ONLY`; `scan_status` only reads the queued task by ID.
+- **Collections:** `rom_ids` adds members; it does not replace the list. For metadata edits, RomM requires a snapshot of the visible members, so avoid concurrent membership edits during the request.
+- **Favorites:** requires `me.read`, `collections.read`, and `collections.write`, and an existing favorites collection for the token owner. `note_raw_markdown` adds a private note; use `romm_rom_notes` to edit an existing note.
+- **Recommendations:** query the library’s existing recommendations or similar games only. Save synchronization and restoration are not exposed.
 
 ## License
 
