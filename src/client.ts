@@ -21,6 +21,14 @@ if (!API_KEY) {
   process.exit(1);
 }
 
+function formFields(fields: Record<string, string | undefined>) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) form.set(key, value);
+  }
+  return form;
+}
+
 export class RomMClient {
   private baseUrl: string;
   private apiKey: string;
@@ -134,7 +142,11 @@ export class RomMClient {
     languages?: string[];
     group_by_meta_id?: boolean;
   } = {}) {
-    const qs = new URLSearchParams();
+    const qs = new URLSearchParams({
+      with_char_index: "false",
+      with_rom_id_index: "false",
+      with_provider_metadata: "false",
+    });
     // Map platform_id -> platform_ids for API
     if (params.platform_id && !params.platform_ids) {
       qs.set("platform_ids", String(params.platform_id));
@@ -159,11 +171,21 @@ export class RomMClient {
     return this.request<any>(`/api/roms/${id}`);
   }
 
-  async updateRom(id: number, data: Record<string, any>) {
-    return this.request<any>(`/api/roms/${id}`, {
+  async updateRomName(id: number, name: string) {
+    return this.request<{ id: number; name: string }>(`/api/roms/${id}`, {
       method: "PUT",
-      body: JSON.stringify(data),
+      body: formFields({ name }),
     });
+  }
+
+  async setRomFavorite(id: number, favorite: boolean) {
+    const user = await this.request<{ id: number } | null>("/api/users/me");
+    if (!user || !Number.isSafeInteger(user.id) || user.id < 1) throw new Error("RomM did not identify the current user.");
+    const collection = (await this.listCollections()).find(
+      (c) => c.user_id === user.id && c.is_favorite === true,
+    );
+    if (!collection) throw new Error("No favorites collection for this user. Create it in RomM first.");
+    await this.changeCollectionMembers(collection.id, [id], favorite ? "POST" : "DELETE");
   }
 
   async deleteRoms(ids: number[], confirm: boolean = false) {
@@ -198,7 +220,7 @@ export class RomMClient {
   // ─── Collections ──────────────────────────────────────────
 
   async listCollections(updatedAfter?: string) {
-    const qs = updatedAfter ? `?updated_after=${updatedAfter}` : "";
+    const qs = updatedAfter ? `?${new URLSearchParams({ updated_after: updatedAfter })}` : "";
     return this.request<any[]>(`/api/collections${qs}`);
   }
 
@@ -206,17 +228,54 @@ export class RomMClient {
     return this.request<any>(`/api/collections/${id}`);
   }
 
-  async createCollection(data: { name: string; description?: string; rom_ids?: number[]; is_public?: boolean }) {
-    return this.request<any>("/api/collections", {
+  async createCollection({ name, description, rom_ids, is_public, is_favorite }: {
+    name: string; description?: string; rom_ids?: number[]; is_public?: boolean; is_favorite?: boolean;
+  }) {
+    const query = new URLSearchParams();
+    if (is_public !== undefined) query.set("is_public", String(is_public));
+    if (is_favorite !== undefined) query.set("is_favorite", String(is_favorite));
+    const col = await this.request<any>(`/api/collections${query.size ? `?${query}` : ""}`, {
       method: "POST",
-      body: JSON.stringify(data),
+      body: formFields({ name, description }),
     });
+    if (!rom_ids?.length) return col;
+    try {
+      return await this.changeCollectionMembers(col.id, rom_ids, "POST");
+    } catch (error) {
+      throw new Error(`Collection ${col.id} was created, but adding its members failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
-  async updateCollection(id: number, data: Record<string, any>) {
-    return this.request<any>(`/api/collections/${id}`, {
+  async updateCollection(id: number, { name, description, is_public, rom_ids }: {
+    name?: string; description?: string; is_public?: boolean; rom_ids?: number[];
+  }) {
+    if (name === undefined && description === undefined && is_public === undefined) {
+      if (!rom_ids?.length) throw new Error("Provide collection metadata or ROM IDs to add.");
+      return this.changeCollectionMembers(id, rom_ids, "POST");
+    }
+    // RomM requires a membership snapshot for metadata edits; it offers no conditional update.
+    // ponytail: use the current visible IDs; concurrent edits to visible membership can race this update.
+    const current = await this.getCollection(id);
+    if (!Array.isArray(current.rom_ids) || !current.rom_ids.every((value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0)) {
+      throw new Error("RomM did not return valid collection members; refusing to replace them.");
+    }
+    const query = is_public === undefined ? "" : `?is_public=${is_public}`;
+    const col = await this.request<any>(`/api/collections/${id}${query}`, {
       method: "PUT",
-      body: JSON.stringify(data),
+      body: formFields({ name, description, rom_ids: JSON.stringify(current.rom_ids) }),
+    });
+    if (!rom_ids?.length) return col;
+    try {
+      return await this.changeCollectionMembers(id, rom_ids, "POST");
+    } catch (error) {
+      throw new Error(`Collection ${id} metadata was updated, but adding members failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async changeCollectionMembers(id: number, romIds: number[], method: "POST" | "DELETE") {
+    return this.request<any>(`/api/collections/${id}/roms`, {
+      method,
+      body: JSON.stringify({ rom_ids: romIds }),
     });
   }
 
@@ -230,7 +289,7 @@ export class RomMClient {
     return this.request<any[]>("/api/collections/smart");
   }
 
-  async listVirtualCollections(type: string = "recent", limit?: number) {
+  async listVirtualCollections(type: string = "all", limit?: number) {
     const qs = new URLSearchParams();
     qs.set("type", type);
     if (limit) qs.set("limit", String(limit));
@@ -302,14 +361,27 @@ export class RomMClient {
     return this.request<any>(`/api/roms/${romId}/notes/${noteId}`, { method: "DELETE" });
   }
 
-  // ─── Activity (NEW in RomM 5.0) ────────────────────────────
+  // ─── Activity and discovery ────────────────────────────────
 
-  async getActivity(romId?: number, limit: number = 50, offset: number = 0) {
-    const qs = new URLSearchParams();
-    if (romId) qs.set("rom_id", String(romId));
-    qs.set("limit", String(limit));
-    qs.set("offset", String(offset));
-    return this.request<any>(`/api/activity${qs.toString() ? `?${qs}` : ""}`);
+  async getActivity(romId?: number) {
+    return this.request<{ rom_id: number; rom_name: string; username: string; started_at: string }[]>(
+      romId === undefined ? "/api/activity" : `/api/activity/rom/${romId}`,
+    );
+  }
+
+  async getPlayHistory(romId: number | undefined, limit: number, offset: number, deviceId?: string) {
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (romId !== undefined) query.set("rom_id", String(romId));
+    if (deviceId !== undefined) query.set("device_id", deviceId);
+    return this.request<{ rom_id: number; start_time: string; duration_ms: number }[]>(`/api/play-sessions?${query}`);
+  }
+
+  async getRecommendations(romId: number | undefined, limit: number) {
+    const path = romId === undefined ? "/api/recommendations" : `/api/roms/${romId}/similar`;
+    return this.request<{
+      rom: { id: number; name: string; platform_display_name: string };
+      reasons: { facet: string; value: string }[];
+    }[]>(`${path}?limit=${limit}`);
   }
 
   // ─── Upload ───────────────────────────────────────────────
@@ -319,16 +391,16 @@ export class RomMClient {
   }
 
   // ─── Tasks ────────────────────────────────────────────────
-  // NOTE: RomM 5.0 removed the POST /api/tasks/run endpoint.
-  // Scans are now managed through RQ workers and require background job management.
-  // Use the RomM web UI for scans and metadata updates.
 
-  async runScan() {
-    throw new Error("Scan endpoint removed in RomM 5.0. Use the RomM web UI to trigger library scans.");
+  async queueScan(type: "quick" | "update") {
+    return this.request<{ task_id: string; status: string }>("/api/tasks/scan", {
+      method: "POST",
+      body: JSON.stringify({ type }),
+    });
   }
 
-  async runMetadataScan() {
-    throw new Error("Metadata scan endpoint removed in RomM 5.0. Use the RomM web UI to trigger metadata updates.");
+  async getTaskStatus(taskId: string) {
+    return this.request<{ task_id: string; task_name: string; status: string }>(`/api/tasks/${encodeURIComponent(taskId)}`);
   }
 
   // ─── Devices ──────────────────────────────────────────────

@@ -1,6 +1,6 @@
 {
   "name": "romm-mcp",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "MCP server for RomM — self-hosted game and ROM management platform",
   "keywords": [
     "mcp",
@@ -33,6 +33,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "test": "npm run build && node --test",
     "start": "node dist/index.js",
     "prepublishOnly": "npm run build"
   },

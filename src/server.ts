@@ -10,9 +10,12 @@
  * Set MCP_TRANSPORT=http to enable HTTP mode.
  */
 
+import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { RomMClient } from "./client.js";
+
+export const VERSION: string = createRequire(import.meta.url)("../package.json").version;
 
 // ════════════════════════════════════════════════════════════
 //  Shared: create and configure the MCP server with all tools
@@ -25,7 +28,7 @@ export function createServer(): McpServer {
 
   const server = new McpServer({
     name: "romm",
-    version: "1.0.0",
+    version: VERSION,
   });
 
   if (DEBUG) {
@@ -226,13 +229,13 @@ export function createServer(): McpServer {
 
   server.tool("romm_manage_collections", "Manage RomM collections. Actions: list, get, create, update, delete. Also supports smart and virtual collections.", {
     action: z.enum(["list", "get", "create", "update", "delete", "list_smart", "list_virtual"]).describe("Action to perform"),
-    id: z.number().optional().describe("Collection ID (for get/update/delete)"),
-    name: z.string().optional().describe("Collection name (for create/update)"),
+    id: z.number().int().positive().optional().describe("Collection ID (for get/update/delete)"),
+    name: z.string().trim().min(1).max(400).optional().describe("Collection name (for create/update)"),
     description: z.string().optional().describe("Collection description"),
-    rom_ids: z.array(z.number()).optional().describe("ROM IDs to add to collection"),
+    rom_ids: z.array(z.number().int().positive()).optional().describe("ROM IDs to add, not replace"),
     is_public: z.boolean().optional().describe("Make collection public"),
-    is_favorite: z.boolean().optional().describe("Mark as favorite"),
-    type: z.string().optional().describe("Virtual collection type filter"),
+    is_favorite: z.boolean().optional().describe("Mark as favorites collection (create only)"),
+    type: z.enum(["all", "genre", "franchise", "collection", "mode", "company", "publisher", "developer"]).optional().describe("Virtual collection type"),
     confirm_delete: z.boolean().optional().describe("Must be true for delete action"),
   }, { readOnlyHint: false, destructiveHint: true, idempotentHint: true }, async (params) => {
     const { action } = params;
@@ -284,6 +287,7 @@ export function createServer(): McpServer {
         description: params.description,
         rom_ids: params.rom_ids,
         is_public: params.is_public,
+        is_favorite: params.is_favorite,
       });
       return { content: [{ type: "text", text: `✅ Created collection **${col.name}** (ID: ${col.id}) with ${col.rom_count} ROMs.` }] };
     }
@@ -291,13 +295,8 @@ export function createServer(): McpServer {
     if (action === "update") {
       requireWrite();
       if (!params.id) throw new Error("id required for update action");
-      const updateData: Record<string, any> = {};
-      if (params.name !== undefined) updateData.name = params.name;
-      if (params.description !== undefined) updateData.description = params.description;
-      if (params.rom_ids !== undefined) updateData.rom_ids = params.rom_ids;
-      if (params.is_public !== undefined) updateData.is_public = params.is_public;
-      if (params.is_favorite !== undefined) updateData.is_favorite = params.is_favorite;
-      const col = await client.updateCollection(params.id, updateData);
+      if (params.is_favorite !== undefined) throw new Error("RomM only supports is_favorite when creating a collection.");
+      const col = await client.updateCollection(params.id, params);
       return { content: [{ type: "text", text: `✅ Updated collection **${col.name}** (ID: ${col.id}).` }] };
     }
 
@@ -392,26 +391,33 @@ export function createServer(): McpServer {
 
   // ─── romm_update_rom ─────────────────────────────────────
 
-  server.tool("romm_update_rom", "Update ROM metadata — name, notes, favorite status.", {
-    id: z.number().describe("ROM ID"),
-    name: z.string().optional().describe("New display name"),
-    note_raw_markdown: z.string().optional().describe("Markdown note for the ROM"),
-    is_favorite: z.boolean().optional().describe("Set favorite status"),
-  }, { readOnlyHint: false, idempotentHint: true }, async (params) => {
+  server.tool("romm_update_rom", "Rename a ROM, add a note, or set its status in your favorites collection.", {
+    id: z.number().int().positive().describe("ROM ID"),
+    name: z.string().trim().min(1).optional().describe("New display name"),
+    note_raw_markdown: z.string().trim().min(1).optional().describe("Markdown for a new private note; use romm_rom_notes to edit an existing one"),
+    is_favorite: z.boolean().optional().describe("Add to or remove from your favorites collection"),
+  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }, async ({ id, name, note_raw_markdown, is_favorite }) => {
     requireWrite();
-    const { id, ...data } = params;
-    const cleanData: Record<string, any> = {};
-    for (const [k, v] of Object.entries(data)) {
-      if (v !== undefined) cleanData[k] = v;
+    const done: string[] = [];
+    try {
+      if (name !== undefined) {
+        const rom = await client.updateRomName(id, name);
+        done.push(`Renamed to **${rom.name}**`);
+      }
+      if (note_raw_markdown !== undefined) {
+        await client.addNote(id, { title: "Note", content: note_raw_markdown });
+        done.push("Private note added");
+      }
+      if (is_favorite !== undefined) {
+        await client.setRomFavorite(id, is_favorite);
+        done.push(is_favorite ? "Added to favorites" : "Removed from favorites");
+      }
+    } catch (error) {
+      if (!done.length) throw error;
+      throw new Error(`ROM #${id}: ${done.join("; ")}. Remaining changes failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-
-    const rom = await client.updateRom(id, cleanData);
-    return {
-      content: [{
-        type: "text",
-        text: `✅ Updated ROM **${rom.name}** (ID: ${rom.id}). Updated fields: ${Object.keys(cleanData).join(", ")}`,
-      }],
-    };
+    if (!done.length) throw new Error("Provide a name, note, or favorite status to update.");
+    return { content: [{ type: "text", text: `ROM #${id}: ${done.join("; ")}.` }] };
   });
 
   // ─── romm_rom_notes ──────────────────────────────────────
@@ -531,33 +537,38 @@ export function createServer(): McpServer {
     };
   });
 
-  // ─── romm_activity (NEW in RomM 5.0) ───────────────────────
+  // ─── Activity and discovery ────────────────────────────────
 
-  server.tool("romm_activity", "Get recent activity feed — ROM plays, saves, screenshots, notes. Optionally filter by ROM ID.", {
-    rom_id: z.number().optional().describe("Filter by ROM ID"),
-    limit: z.number().optional().default(50).describe("Max items (default 50)"),
-    offset: z.number().optional().default(0).describe("Offset for pagination"),
-  }, { readOnlyHint: true }, async ({ rom_id, limit, offset }) => {
-    const activity = await client.getActivity(rom_id, limit, offset);
+  server.tool("romm_activity", "List currently active play sessions, optionally for one ROM. For past sessions use romm_play_history.", {
+    rom_id: z.number().int().positive().optional().describe("Filter by ROM ID"),
+  }, { readOnlyHint: true }, async ({ rom_id }) => {
+    const activity = await client.getActivity(rom_id);
+    const lines = activity.map((a) => `[${a.started_at}] ${a.username} — ${a.rom_name} (ROM #${a.rom_id})`);
+    return { content: [{ type: "text", text: lines.length ? `Active play sessions (${lines.length}):\n${lines.join("\n")}` : "No active play sessions." }] };
+  });
 
-    if (!Array.isArray(activity) || activity.length === 0) {
-      return { content: [{ type: "text", text: rom_id ? `No activity for ROM #${rom_id}.` : "No recent activity." }] };
-    }
+  server.tool("romm_play_history", "List recorded play sessions visible to the caller. Optionally filter by ROM or device.", {
+    rom_id: z.number().int().positive().optional().describe("Filter by ROM ID"),
+    device_id: z.string().trim().min(1).max(255).optional().describe("Device ID; required when the token cannot read across devices"),
+    limit: z.number().int().min(1).max(100).default(25),
+    offset: z.number().int().nonnegative().default(0),
+  }, { readOnlyHint: true }, async ({ rom_id, device_id, limit, offset }) => {
+    const history = await client.getPlayHistory(rom_id, limit, offset, device_id);
+    const lines = history.map((s) => `[${s.start_time}] ROM #${s.rom_id} — ${Math.round(s.duration_ms / 1000)} s`);
+    if (lines.length === limit) lines.push(`Try offset=${offset + lines.length} for more.`);
+    return { content: [{ type: "text", text: lines.length ? `Play history (offset ${offset}):\n${lines.join("\n")}` : "No recorded play sessions on this page." }] };
+  });
 
-    const lines = activity.map((a: any) => {
-      const ts = a.timestamp || a.created_at || "?";
-      const user = a.username || a.user || "?";
-      const action = a.action || a.activity_type || "unknown";
-      const rom = a.rom_name || a.rom?.name || `ROM #${a.rom_id}`;
-      return `[${ts}] ${user}: ${action} — ${rom}`;
+  server.tool("romm_recommendations", "Recommend games from your library, or find similar games for a given ROM.", {
+    rom_id: z.number().int().positive().optional().describe("Find similar games for this ROM"),
+    limit: z.number().int().min(1).max(50).default(10),
+  }, { readOnlyHint: true }, async ({ rom_id, limit }) => {
+    const recommendations = await client.getRecommendations(rom_id, limit);
+    const lines = recommendations.map(({ rom, reasons }) => {
+      const why = reasons.map(({ facet, value }) => value ? `${facet}: ${value}` : facet).join(", ");
+      return `• [${rom.id}] **${rom.name}** (${rom.platform_display_name})${why ? ` — ${why}` : ""}`;
     });
-
-    return {
-      content: [{
-        type: "text",
-        text: `📋 Recent Activity (${activity.length}):\n\n${lines.join("\n")}`,
-      }],
-    };
+    return { content: [{ type: "text", text: lines.length ? lines.join("\n") : "No recommendations available." }] };
   });
 
   // ─── romm_system ─────────────────────────────────────────
@@ -565,9 +576,11 @@ export function createServer(): McpServer {
   //  Mixed tool: heartbeat/config are read-only; scan/metadata_scan trigger heavy
   //  background operations, so the tool is not marked as readOnly.
 
-  server.tool("romm_system", "System operations: heartbeat check, get config, trigger library scan, or update metadata.", {
-    action: z.enum(["heartbeat", "config", "scan", "metadata_scan"]).describe("Action: heartbeat (health check), config (get config), scan (trigger library scan), metadata_scan (update metadata)"),
-  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }, async ({ action }) => {
+  server.tool("romm_system", "Check health or config, queue a library or metadata scan, or check scan status.", {
+    action: z.enum(["heartbeat", "config", "scan", "metadata_scan", "scan_status"]),
+    confirm_scan: z.boolean().optional().describe("Must be true before queuing either scan"),
+    task_id: z.string().min(1).max(255).regex(/^[A-Za-z0-9_:-]+$/).optional().describe("Task ID returned when queuing a scan"),
+  }, { readOnlyHint: false, destructiveHint: false, idempotentHint: false }, async ({ action, confirm_scan, task_id }) => {
     if (action === "heartbeat") {
       const hb = await client.heartbeat();
       const version = hb.SYSTEM?.VERSION || "unknown";
@@ -603,24 +616,19 @@ export function createServer(): McpServer {
       };
     }
 
-    if (action === "scan") {
-      requireWrite();
-      try {
-        const result = await client.runScan();
-        return { content: [{ type: "text", text: `🔍 Library scan triggered. Result: ${JSON.stringify(result)}` }] };
-      } catch (e: any) {
-        return { content: [{ type: "text", text: `⚠️ ${e.message}\n\nUse the RomM web UI (Settings → Tasks) to trigger library scans.` }] };
-      }
+    if (action === "scan_status") {
+      if (!task_id) throw new Error("task_id is required to check scan status.");
+      const task = await client.getTaskStatus(task_id);
+      return { content: [{ type: "text", text: `${task.task_name} (${task.task_id}): ${task.status}` }] };
     }
 
-    if (action === "metadata_scan") {
+    if (action === "scan" || action === "metadata_scan") {
       requireWrite();
-      try {
-        const result = await client.runMetadataScan();
-        return { content: [{ type: "text", text: `📝 Metadata scan triggered. Result: ${JSON.stringify(result)}` }] };
-      } catch (e: any) {
-        return { content: [{ type: "text", text: `⚠️ ${e.message}\n\nUse the RomM web UI (Settings → Tasks) to trigger metadata updates.` }] };
+      if (!confirm_scan) {
+        return { content: [{ type: "text", text: "A library-wide scan can be resource-intensive. To queue it, set confirm_scan=true." }] };
       }
+      const task = await client.queueScan(action === "scan" ? "quick" : "update");
+      return { content: [{ type: "text", text: `Scan queued (task_id: ${task.task_id}, status: ${task.status}). Use scan_status to follow it.` }] };
     }
 
     throw new Error(`Unknown action: ${action}`);

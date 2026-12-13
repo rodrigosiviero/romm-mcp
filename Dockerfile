@@ -7,7 +7,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --include=dev --ignore-scripts
 COPY tsconfig.json ./
 COPY src/ ./src/
-RUN npm run build && npm prune --omit=dev --ignore-scripts
+COPY test/ ./test/
+RUN npm test && npm prune --omit=dev --ignore-scripts
 
 # ── Runtime ──────────────────────────────────────────────────
 # Copy only the Node executable; npm and Yarn are build-time tools.

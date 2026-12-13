@@ -11,7 +11,7 @@
  * HTTP config: MCP_PORT (default 3000), MCP_HOST (default "0.0.0.0")
  */
 
-import { createServer } from "./server.js";
+import { createServer, VERSION } from "./server.js";
 
 const transport = process.env.MCP_TRANSPORT?.toLowerCase();
 
@@ -74,7 +74,7 @@ async function startHttp() {
     return c.json({
       status: "ok",
       service: "romm-mcp",
-      version: "1.0.0",
+      version: VERSION,
       timestamp: new Date().toISOString(),
       rommBaseUrl: process.env.ROMM_BASE_URL || "(not set)",
       rommApiKey: process.env.ROMM_API_KEY ? "configured" : "NOT SET",
